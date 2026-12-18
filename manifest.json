@@ -3,7 +3,7 @@
   "name": "Meeting Processor",
   "version": "0.2.2",
   "minAppVersion": "1.0.0",
-  "description": "Automate meeting note processing with GitHub Copilot SDK. Process standups and general meetings with one click.",
+  "description": "Automate meeting, email chain, and daily note processing with the GitHub Copilot CLI. Process standups and general meetings with one click.",
   "author": "Kevin Tronkowski",
   "authorUrl": "https://github.com/ketronkowski",
   "isDesktopOnly": false
