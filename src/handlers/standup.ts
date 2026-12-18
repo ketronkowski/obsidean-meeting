@@ -8,6 +8,7 @@ import { JiraManager } from '../jira/manager';
 import { JiraKeyExtractor } from '../jira/extractor';
 import { getSection, upsertSection, isSectionEmpty } from '../section-utils';
 import { BaseMeetingHandler } from './base-meeting-handler';
+import { embedTarget, findVaultFile, readWhisperMetadata, readWhisperMetadataFile } from '../vault-files';
 
 /**
  * Handles processing of standup meetings
@@ -145,13 +146,15 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		console.log('Post-meeting mode: processing transcript and summary...');
 
 		const content = await this.app.vault.read(file);
-		const screenshotAttendees = await this.peekScreenshotAttendees(file, content);
-		console.log('[processPostMeeting] Pre-extracted screenshot attendees:', screenshotAttendees);
+		// Screenshot vision and voice analysis don't depend on each other, so run them
+		// at the same time; the voice modal waits for the screenshot names before it opens.
+		const screenshotAttendees = this.peekScreenshotAttendees(file, content);
 
 		if (this.settings.voiceServiceEnabled) {
 			this.statusBar.show('Identifying speakers by voice...', 0);
 			await this.voiceResolver.identifyWhisperSpeakers(file, screenshotAttendees);
 		}
+		console.log('[processPostMeeting] Pre-extracted screenshot attendees:', await screenshotAttendees);
 
 		this.statusBar.show('Processing attendees...', 0);
 		await this.processAttendees(file, content);
@@ -171,14 +174,9 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		this.statusBar.show('Generating summary...', 0);
 		await this.generateSummary(file);
 
-		await this.extractJiraUpdates(file, content);
-	}
-
-	private async peekScreenshotAttendees(file: TFile, content: string): Promise<string[]> {
-		const attendeesContent = getSection(content, 'Attendees');
-		const screenshots = this.extractScreenshotReferences(attendeesContent);
-		if (screenshots.length === 0) return [];
-		return this.extractFromScreenshots(file, screenshots);
+		// Read the note fresh: the transcript, attendees and summary written above must
+		// be both searched for ticket keys and preserved when the checkboxes are saved.
+		await this.extractJiraUpdates(file);
 	}
 
 	private async extractWhisperSpeakers(file: TFile, content: string): Promise<string[]> {
@@ -187,7 +185,7 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 
 		let filename: string | null = null;
 		if (rawTranscript.includes('.whisper')) {
-			const candidate = rawTranscript.replace(/!?\[\[/g, '').replace(/\]\]/g, '').trim();
+			const candidate = embedTarget(rawTranscript);
 			if (candidate.toLowerCase().endsWith('.whisper')) {
 				filename = candidate;
 			}
@@ -202,36 +200,19 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		}
 
 		try {
-			let buf: Buffer;
-			const isAbsolutePath = filename.startsWith('/');
-			const isHomePath = filename.startsWith('~');
-
-			if (isAbsolutePath || isHomePath) {
-				const fullPath = isHomePath ? filename.replace(/^~/, require('os').homedir()) : filename;
-				buf = await require('fs/promises').readFile(fullPath);
+			let metadata: string;
+			if (filename.startsWith('/') || filename.startsWith('~')) {
+				metadata = await readWhisperMetadataFile(filename.replace(/^~/, require('os').homedir()));
 			} else {
-				const possiblePaths = [filename, `Media/${filename}`, `Attachments/${filename}`, `Files/${filename}`];
-				let docFile: TFile | null = null;
-				for (const path of possiblePaths) {
-					const f = this.app.vault.getAbstractFileByPath(path);
-					if (f instanceof TFile) {
-						docFile = f;
-						break;
-					}
-				}
+				const docFile = findVaultFile(this.app, filename, file.path, this.settings.mediaFolder);
 				if (!docFile) {
 					console.warn('[extractWhisperSpeakers] .whisper file not found in vault:', filename);
 					return [];
 				}
-				const arrayBuffer = await this.app.vault.readBinary(docFile);
-				buf = Buffer.from(arrayBuffer);
+				metadata = await readWhisperMetadata(await this.app.vault.readBinary(docFile));
 			}
 
-			const zip = await require('jszip').loadAsync(buf);
-			const metaEntry = zip.file('metadata.json');
-			if (!metaEntry) return [];
-
-			const data = JSON.parse(await metaEntry.async('text'));
+			const data = JSON.parse(metadata);
 			if (!Array.isArray(data.speakers)) return [];
 
 			const genericPattern = /^Speaker \d+$/i;
@@ -251,11 +232,12 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		}
 	}
 
-	private async extractJiraUpdates(file: TFile, content: string): Promise<void> {
+	private async extractJiraUpdates(file: TFile): Promise<void> {
 		console.log('Extracting JIRA updates...');
 		this.statusBar.show('Checking JIRA mentions...', 0);
 
 		try {
+			const content = await this.app.vault.read(file);
 			const relevantContent = this.jiraExtractor.extractRelevantContent(content);
 			if (!relevantContent || relevantContent.trim().length < 20) {
 				console.log('No content to analyze for JIRA keys');
@@ -271,13 +253,15 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 			const mentionedKeys = matches.map(m => m.key);
 			console.log(`Found ${mentionedKeys.length} JIRA keys:`, mentionedKeys);
 
-			const updatedContent = this.jiraExtractor.updateJiraSection(content, mentionedKeys, matches);
-			if (updatedContent !== content) {
-				await this.app.vault.modify(file, updatedContent);
-				console.log('JIRA section updated with checked items and notes');
-			} else {
-				console.log('No JIRA items were checked (keys may not match items in JIRA section)');
-			}
+			let changed = false;
+			await this.app.vault.process(file, current => {
+				const updated = this.jiraExtractor.updateJiraSection(current, mentionedKeys, matches);
+				changed = updated !== current;
+				return updated;
+			});
+			console.log(changed
+				? 'JIRA section updated with checked items and notes'
+				: 'No JIRA items were checked (keys may not match items in JIRA section)');
 		} catch (error) {
 			console.error('Error extracting JIRA updates:', error);
 		}
@@ -347,12 +331,6 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		return extractedNames;
 	}
 
-	protected isScreenshotVisionFailure(response: string): boolean {
-		return response.includes("don't see") || response.includes('cannot see') ||
-			response.includes('no image') || response.includes('Please provide') ||
-			response.includes('error') || response.length === 0;
-	}
-
 	protected parseScreenshotNames(namesList: string): string[] {
 		return namesList.split(',').map(n => n.trim()).filter(n =>
 			n.length > 0 &&
@@ -413,7 +391,7 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		const attendeesSection = `# Attendees\n\n${attendeeLinks.join('\n')}`;
 		const attendeesRegex = /# Attendees[^\n]*\n[\s\S]*?(?=\n#|$)/;
 		if (attendeesRegex.test(content)) {
-			return content.replace(attendeesRegex, attendeesSection + '\n');
+			return content.replace(attendeesRegex, () => attendeesSection + '\n');
 		}
 
 		const frontmatterRegex = /^---\s*\n[\s\S]*?\n---\s*\n/;
@@ -422,10 +400,6 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		}
 
 		return attendeesSection + '\n\n' + content;
-	}
-
-	protected shouldSkipSummaryGeneration(content: string): boolean {
-		return this.hasUnifiedSummary(content);
 	}
 
 	protected shouldRunStandardSummary(hasCopilotSummary: boolean, hasTranscript: boolean): boolean {
@@ -462,7 +436,7 @@ export class StandupMeetingHandler extends BaseMeetingHandler {
 		return `You are analyzing a standup meeting transcript. Generate a concise summary focused on:\n- What each person completed yesterday\n- What each person is planning for today  \n- Any blockers or issues mentioned\n- Key decisions or action items\n\nFormat as clear bullet points organized by team member when possible.\n\nRules:\n- Start your response DIRECTLY with content — no preamble, no "Meeting Summary", no participant list\n- Do NOT include any markdown headings (# or ##)\n\nTranscript:\n\n${transcriptContent}`;
 	}
 
-	protected buildCombineSummariesPrompt(copilotSummary: string, transcriptSummary: string): string {
-		return `You are creating a unified summary for a standup meeting by combining two sources:\n\n1. **Teams Copilot Summary** (from Microsoft Teams AI):\n${copilotSummary}\n\n2. **Transcript Summary** (from meeting transcript):\n${transcriptSummary}\n\nCreate a single, cohesive summary that:\n- Merges duplicate information (don't repeat the same point twice)\n- Preserves all unique insights from both sources\n- Maintains focus on: completed work, planned work, blockers\n- Uses clear, organized bullet points\n- Prioritizes accuracy and completeness\n\nCRITICAL: Do NOT include any markdown headings (# or ##) in your response. Start directly with the content.\n\nGenerate the unified summary:`;
+	protected buildUnifiedSummaryPrompt(copilotSummary: string, transcript: string): string {
+		return `You are creating a unified summary for a standup meeting from two sources:\n\n1. **Teams Copilot Summary** (from Microsoft Teams AI):\n${copilotSummary}\n\n2. **Meeting transcript**:\n${transcript}\n\nCreate a single, cohesive summary that:\n- Merges duplicate information (don't repeat the same point twice)\n- Preserves all unique insights from both sources\n- Maintains focus on: completed work, planned work, blockers\n- Uses clear, organized bullet points\n- Prioritizes accuracy and completeness\n\nCRITICAL: Do NOT include any markdown headings (# or ##) in your response. Start directly with the content.\n\nGenerate the unified summary:`;
 	}
 }

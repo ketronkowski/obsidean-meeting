@@ -706,3 +706,7 @@ font-size: 0.9em;
 .whisper-export-results small {
 	color: var(--text-muted);
 }
+
+.copilot-working-cancel {
+	margin-top: 12px;
+}

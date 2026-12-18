@@ -11,7 +11,7 @@ import { VoiceNameAssignment } from './voice-analysis-types';
 import { extractAttendeeLinks, extractTranscriptText } from './speaker-resolver';
 import { extractWhisperSampleQuotes } from './transcript/whisper-sample-quotes';
 import { extractWhisperSpeakerStats } from './transcript/whisper-speaker-stats';
-import * as JSZip from 'jszip';
+import { embedTarget, findVaultFile, readWhisperMetadataFile } from './vault-files';
 
 /**
  * Shared helper that runs voice-based speaker identification on .whisper embeds.
@@ -28,11 +28,13 @@ export class VoiceSpeakerResolver {
 		this.app = app;
 		this.statusBar = statusBar;
 		this.settings = settings;
+		// Getters read the live settings object, so changes in the settings tab take
+		// effect on the next run without reloading Obsidian.
 		this.voiceClient = new VoiceAnalysisClient({
-			enabled: settings.voiceServiceEnabled,
-			binaryPath: settings.voiceServiceBinaryPath,
-			port: settings.voiceServicePort,
-			autoStart: settings.voiceServiceAutoStart,
+			get enabled() { return settings.voiceServiceEnabled; },
+			get binaryPath() { return settings.voiceServiceBinaryPath; },
+			get port() { return settings.voiceServicePort; },
+			get autoStart() { return settings.voiceServiceAutoStart; },
 		});
 	}
 
@@ -57,13 +59,13 @@ export class VoiceSpeakerResolver {
 	 * MUST be called BEFORE expandTranscriptEmbed (which consumes the embed path)
 	 * and BEFORE processAttendees (which reads the .whisper speakers array).
 	 *
-	 * @param attendeeHints  Names already known (e.g. from screenshots) to seed the
+	 * @param attendeeHintsInput  Names already known (or a promise of them) (e.g. from screenshots) to seed the
 	 *                       modal's candidate list even before the Attendees section
 	 *                       is written.  Merged with any wiki-link attendees found in
 	 *                       the note.
 	 * @returns the VoiceNameAssignment[] that were applied, or [] on skip/failure.
 	 */
-	async identifyWhisperSpeakers(file: TFile, attendeeHints: string[] = []): Promise<VoiceNameAssignment[]> {
+	async identifyWhisperSpeakers(file: TFile, attendeeHintsInput: string[] | Promise<string[]> = []): Promise<VoiceNameAssignment[]> {
 		const content = await this.app.vault.read(file);
 		const rawTranscript = extractTranscriptText(content);
 
@@ -82,16 +84,23 @@ export class VoiceSpeakerResolver {
 
 		console.log('[VoiceSpeakerResolver] .whisper file at:', whisperPath);
 
+		const cancel = new AbortController();
 		const workingModal = new CopilotWorkingModal(
 			this.app,
 			'Starting voice analysis service…',
 			'🎙️ Voice Analysis',
+			() => cancel.abort(),
 		);
 		workingModal.open();
 
 		try {
 			this.statusBar.show('Starting voice analysis service...', 0);
-			const connected = await this.voiceClient.connect();
+			const connected = await this.voiceClient.connect(cancel.signal);
+			if (cancel.signal.aborted) {
+				workingModal.close();
+				new Notice('Voice analysis cancelled — falling back to text-based speaker matching.');
+				return [];
+			}
 			if (!connected) {
 				workingModal.close();
 				new Notice('Voice analysis unavailable — falling back to text-based speaker matching.');
@@ -101,13 +110,21 @@ export class VoiceSpeakerResolver {
 
 			workingModal.updateStatus('Analyzing voice patterns…');
 			this.statusBar.show('Analyzing voice patterns...', 0);
-			const response = await this.voiceClient.analyzeWhisperFile(whisperPath);
+			const response = await this.voiceClient.analyzeWhisperFile(whisperPath, cancel.signal);
 			workingModal.close();
+			if (cancel.signal.aborted) {
+				new Notice('Voice analysis cancelled — falling back to text-based speaker matching.');
+				return [];
+			}
 
 			if (!response || response.speakers.length === 0) {
 				console.warn('[VoiceSpeakerResolver] Voice analysis returned no speakers');
 				return [];
 			}
+
+			// Screenshot names may still be coming from a vision call that ran in
+			// parallel with the voice analysis; wait for them only now.
+			const attendeeHints = await Promise.resolve(attendeeHintsInput).catch(() => [] as string[]);
 
 			// Build attendee names for the modal's dropdown.
 			// Merge wiki-link attendees already in the note with any pre-extracted hints
@@ -181,12 +198,7 @@ export class VoiceSpeakerResolver {
 	 */
 	private async loadMetadataJson(whisperPath: string): Promise<string | null> {
 		try {
-			const { readFile } = require('fs/promises');
-			const buffer = await readFile(whisperPath);
-			const zip = await JSZip.loadAsync(buffer);
-			const metaEntry = zip.file('metadata.json');
-			if (!metaEntry) return null;
-			return await metaEntry.async('text');
+			return await readWhisperMetadataFile(whisperPath);
 		} catch (err) {
 			console.warn('[VoiceSpeakerResolver] Failed to load metadata.json:', err);
 			return null;
@@ -204,9 +216,7 @@ export class VoiceSpeakerResolver {
 	resolveWhisperForMeeting(meetingFile: TFile, rawTranscript?: string): string | null {
 		const { existsSync } = require('fs');
 
-		const embedFilename = rawTranscript
-			? rawTranscript.replace(/!?\[\[/g, '').replace(/\]\]/g, '').trim()
-			: '';
+		const embedFilename = rawTranscript ? embedTarget(rawTranscript) : '';
 		if (/\.whisper$/i.test(embedFilename)) {
 			if (embedFilename.startsWith('/')) return embedFilename;
 			if (embedFilename.startsWith('~')) return embedFilename.replace(/^~/, homedir());
@@ -237,12 +247,8 @@ export class VoiceSpeakerResolver {
 		if (vaultFilename.toLowerCase().endsWith('.whisper')) {
 			const adapter = this.app.vault.adapter;
 			if (adapter && 'getFullPath' in adapter && typeof adapter.getFullPath === 'function') {
-				for (const p of [vaultFilename, `Media/${vaultFilename}`, `Attachments/${vaultFilename}`]) {
-					const vaultFile = this.app.vault.getAbstractFileByPath(p);
-					if (vaultFile instanceof TFile) {
-						return adapter.getFullPath(vaultFile.path);
-					}
-				}
+				const vaultFile = findVaultFile(this.app, vaultFilename, meetingFile.path, this.settings.mediaFolder);
+				if (vaultFile) return adapter.getFullPath(vaultFile.path);
 			}
 		}
 

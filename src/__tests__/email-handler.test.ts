@@ -5,12 +5,17 @@ import { EmailChainHandler } from '../handlers/email';
 
 // Minimal Obsidian mocks
 function makeApp(fileContent: string, writeCapture: { content: string }) {
+	let current = fileContent;
 	return {
 		vault: {
-			read: jest.fn().mockResolvedValue(fileContent),
+			read: jest.fn().mockImplementation(async () => current),
 			modify: jest.fn().mockImplementation((_file: any, content: string) => {
-				writeCapture.content = content;
+				current = writeCapture.content = content;
 				return Promise.resolve();
+			}),
+			process: jest.fn().mockImplementation(async (_file: any, fn: (c: string) => string) => {
+				current = writeCapture.content = fn(current);
+				return current;
 			}),
 			getAbstractFileByPath: jest.fn().mockReturnValue({ path: 'People' }),
 			create: jest.fn().mockResolvedValue({ basename: 'Test, User', path: 'People/Test, User.md' }),

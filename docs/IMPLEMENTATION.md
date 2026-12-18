@@ -11,8 +11,8 @@
 
 ```bash
 # Clone repository
-git clone https://github.com/ketronkowski/obsidean-meeting.git ~/git/obsidean-meeting
-cd ~/git/obsidean-meeting
+git clone https://github.com/ketronkowski/obsidean-meeting.git ~/git/ketronkowski/obsidean-meeting
+cd ~/git/ketronkowski/obsidean-meeting
 
 # Install dependencies
 npm install
@@ -21,7 +21,7 @@ npm install
 npm run build
 
 # Deploy via symlink (one-time)
-ln -s ~/git/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
+ln -s ~/git/ketronkowski/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
 
 # Enable in Obsidian: Settings → Community Plugins → Meeting Processor
 ```
@@ -47,7 +47,7 @@ After any build, reload Obsidian:
 The repository directory is symlinked directly into Obsidian's plugin folder.
 
 ```bash
-ln -s ~/git/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
+ln -s ~/git/ketronkowski/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
 ```
 
 **Pros**: Instant — no copy step. Edit code, rebuild, reload Obsidian.  
@@ -56,7 +56,7 @@ ln -s ~/git/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
 Verify with:
 ```bash
 ls -la ~/path/to/vault/.obsidian/plugins/obsidean-meeting
-# → lrwxr-xr-x → /Users/kevin/git/obsidean-meeting
+# → lrwxr-xr-x → /Users/kevin/git/ketronkowski/obsidean-meeting
 ```
 
 ### Option 2: BRAT (Beta Reviewers Auto-update Tool)

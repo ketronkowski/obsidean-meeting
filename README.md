@@ -50,15 +50,15 @@ Automate your meeting note processing with AI-powered workflows. This Obsidian p
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/ketronkowski/obsidean-meeting.git ~/git/obsidean-meeting
-   cd ~/git/obsidean-meeting
+   git clone https://github.com/ketronkowski/obsidean-meeting.git ~/git/ketronkowski/obsidean-meeting
+   cd ~/git/ketronkowski/obsidean-meeting
    npm install
    npm run build
    ```
 
 2. Create a symlink to your vault:
    ```bash
-   ln -s ~/git/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
+   ln -s ~/git/ketronkowski/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
    ```
 
 3. Restart Obsidian

@@ -46,8 +46,9 @@ export class DailySummaryHandler {
 		this.statusBar.show('Generating daily summary...', 0);
 		const summary = await this.generateSummary(date, context);
 
-		const newContent = upsertDailySummarySection(dailyNoteContent, summary);
-		await this.app.vault.modify(file, newContent);
+		// Apply to the note as it is NOW: the daily note is usually being typed in
+		// while Copilot works, and those edits must not be overwritten.
+		await this.app.vault.process(file, current => upsertDailySummarySection(current, summary));
 
 		this.statusBar.show('Daily summary generated', 3000);
 		new Notice('Daily summary generated!');
