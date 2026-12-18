@@ -1,6 +1,6 @@
 import { App, Notice, TFile } from 'obsidian';
 import { MeetingProcessorSettings } from '../ui/settings-tab';
-import { CopilotClientManager } from '../copilot-client';
+import { CopilotCancelledError, CopilotClientManager } from '../copilot-client';
 import { SkillLoader } from '../skill-loader';
 import { StatusBarManager } from '../ui/status-bar';
 import { PeopleManager } from '../people-manager';
@@ -28,7 +28,7 @@ export class EmailChainHandler {
 		this.copilotClient = copilotClient;
 		this.skillLoader = skillLoader;
 		this.statusBar = statusBar;
-		this.peopleManager = new PeopleManager(app);
+		this.peopleManager = new PeopleManager(app, settings);
 	}
 
 	async process(file: TFile): Promise<void> {
@@ -42,12 +42,13 @@ export class EmailChainHandler {
 			return;
 		}
 
-		let newContent = content;
+		// Participants and summary don't depend on each other, so they run in parallel.
+		const work: Promise<void>[] = [];
 
 		// Participants — skip if already populated
 		if (this.isSectionEmpty(content, 'Participants')) {
 			this.statusBar.show('Extracting email participants…', 0);
-			newContent = await this.processParticipants(file, newContent, emailChainContent);
+			work.push(this.processParticipants(file, emailChainContent));
 		} else {
 			console.log('[EmailChainHandler] Participants already populated, skipping');
 		}
@@ -55,10 +56,12 @@ export class EmailChainHandler {
 		// Summary — skip if already populated
 		if (this.isSectionEmpty(content, 'Summary')) {
 			this.statusBar.show('Generating email summary…', 0);
-			newContent = await this.processSummary(file, newContent, emailChainContent);
+			work.push(this.processSummary(file, emailChainContent));
 		} else {
 			console.log('[EmailChainHandler] Summary already populated, skipping');
 		}
+
+		await Promise.all(work);
 
 		this.statusBar.show('Email chain processed', 3000);
 		new Notice('Email chain processing complete!');
@@ -68,22 +71,17 @@ export class EmailChainHandler {
 	// Participants
 	// ---------------------------------------------------------------------------
 
-	private async processParticipants(
-		file: TFile,
-		content: string,
-		emailChainContent: string,
-	): Promise<string> {
+	private async processParticipants(file: TFile, emailChainContent: string): Promise<void> {
 		const participants = parseEmailParticipants(emailChainContent);
 		console.log(`[EmailChainHandler] Found ${participants.length} HPE participants`);
 
 		if (participants.length === 0) {
 			console.warn('[EmailChainHandler] No HPE participants parsed from email headers');
-			return content;
+			return;
 		}
 
-		const links: string[] = [];
-
-		for (const p of participants) {
+		// New profiles each need a Copilot call; run a few at a time instead of one by one.
+		const links = await mapWithConcurrency(participants, PROFILE_CONCURRENCY, async p => {
 			try {
 				// Check for existing profile first
 				let profile = await this.peopleManager.findProfile(p.mailboxName);
@@ -96,19 +94,20 @@ export class EmailChainHandler {
 					console.log(`[EmailChainHandler] Found existing profile for: ${p.displayName}`);
 				}
 
-				links.push(`- ${this.peopleManager.generateLink(profile)}`);
+				return `- ${this.peopleManager.generateLink(profile)}`;
 			} catch (err) {
+				if (err instanceof CopilotCancelledError) throw err;
 				console.error(`[EmailChainHandler] Error processing participant ${p.displayName}:`, err);
 				// Fall back to plain text if profile creation fails
-				links.push(`- ${p.displayName}`);
+				return `- ${p.displayName}`;
 			}
-		}
+		});
 
 		const newBody = links.join('\n');
-		const newContent = this.replaceSection(content, 'Participants', newBody);
-		await this.app.vault.modify(file, newContent);
+		// Write into the note as it is now, so edits made while Copilot ran are kept.
+		await this.app.vault.process(file, current =>
+			this.isSectionEmpty(current, 'Participants') ? this.replaceSection(current, 'Participants', newBody) : current);
 		console.log(`[EmailChainHandler] Participants section updated with ${links.length} entries`);
-		return newContent;
 	}
 
 	/**
@@ -133,6 +132,7 @@ export class EmailChainHandler {
 			);
 			return cleanCopilotOutput(raw).trim();
 		} catch (err) {
+			if (err instanceof CopilotCancelledError) throw err;
 			console.warn(`[EmailChainHandler] Copilot profile generation failed for ${displayName}:`, err);
 			return '';
 		}
@@ -142,11 +142,7 @@ export class EmailChainHandler {
 	// Summary
 	// ---------------------------------------------------------------------------
 
-	private async processSummary(
-		file: TFile,
-		content: string,
-		emailChainContent: string,
-	): Promise<string> {
+	private async processSummary(file: TFile, emailChainContent: string): Promise<void> {
 		const skill = this.skillLoader.getSkill('email-summary');
 		if (!skill) {
 			console.warn('[EmailChainHandler] email-summary skill not found, using fallback prompt');
@@ -167,10 +163,9 @@ export class EmailChainHandler {
 			);
 			const summary = cleanCopilotOutput(raw);
 
-			const newContent = this.replaceSection(content, 'Summary', summary);
-			await this.app.vault.modify(file, newContent);
+			await this.app.vault.process(file, current =>
+				this.isSectionEmpty(current, 'Summary') ? this.replaceSection(current, 'Summary', summary) : current);
 			console.log('[EmailChainHandler] Summary section updated');
-			return newContent;
 		} catch (err) {
 			console.error('[EmailChainHandler] Error generating summary:', err);
 			throw err;
@@ -192,4 +187,20 @@ export class EmailChainHandler {
 	replaceSection(content: string, heading: string, newBody: string): string {
 		return replaceSection(content, heading, newBody);
 	}
+}
+
+const PROFILE_CONCURRENCY = 3;
+
+/** Like Promise.all(items.map(fn)), but with at most `limit` calls running at once. Keeps order. */
+async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+	const results: R[] = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const index = next++;
+			results[index] = await fn(items[index]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return results;
 }

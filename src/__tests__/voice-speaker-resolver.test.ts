@@ -88,5 +88,25 @@ describe('VoiceSpeakerResolver.resolveWhisperForMeeting', () => {
 			write('Meeting - Teams 2026-11-19 10_45_34.whisper');
 			await expect(findWhisperExports([tmpDir], meeting)).resolves.toMatchObject({ automatic: undefined });
 		});
+
+		test('auto-selects a recording started a few minutes before the meeting when nothing is inside the window', async () => {
+			write('Meeting - Teams 2026-11-19 10_27_10.whisper', 'Meeting - Teams 2026-11-19 10_15_00.whisper');
+			await expect(findWhisperExports([tmpDir], meeting, '10:30 AM', '11:00 AM')).resolves.toMatchObject({
+				automatic: join(tmpDir, 'Meeting - Teams 2026-11-19 10_27_10.whisper'),
+			});
+		});
+
+		test('prefers a recording inside the window over one started early', async () => {
+			write('Meeting - Teams 2026-11-19 10_27_10.whisper', 'Meeting - Teams 2026-11-19 10_31_00.whisper');
+			await expect(findWhisperExports([tmpDir], meeting, '10:30 AM', '11:00 AM')).resolves.toMatchObject({
+				automatic: join(tmpDir, 'Meeting - Teams 2026-11-19 10_31_00.whisper'),
+			});
+		});
+
+		test('lists at most 20 exports in the picker', async () => {
+			for (let day = 1; day <= 28; day++) write(`Meeting - Teams 2026-10-${String(day).padStart(2, '0')} 09_00_00.whisper`);
+			const result = await findWhisperExports([tmpDir], meeting, '10:30 AM', '11:00 AM');
+			expect(result.paths).toHaveLength(20);
+		});
 	});
 });

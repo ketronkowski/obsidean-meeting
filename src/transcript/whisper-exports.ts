@@ -7,6 +7,11 @@ export function whisperExportDirectories(configured: string, home = homedir()): 
 	return [...new Set([...(dir ? [resolve(dir)] : []), join(home, 'Documents', 'Mac Whisper', 'Auto Exported')])];
 }
 
+/** A recording stamped up to this many minutes before the meeting start still counts as that meeting's. */
+const EARLY_START_GRACE_MINUTES = 5;
+/** The picker shows only the most relevant exports, not every recording ever made. */
+const MAX_PICKER_EXPORTS = 20;
+
 function minutes(value: string): number | undefined {
 	const match = value.match(/^(\d{1,2})[:_](\d{2})(?:\s*([AP]M))?$/i);
 	if (!match) return;
@@ -53,7 +58,10 @@ async function rankWhisperExports(directories: string[], meetingName: string, st
 		const overlap = [...new Set(titleWords(name))].filter(word => title.has(word)).length;
 		// Half-open window so a recording stamped exactly at a back-to-back boundary is never auto-claimed by both meetings.
 		const autoMatch = inWindow && time! < meetingEnd!;
-		return { path, date: date ?? '', time: time ?? -1, mtime, sameDay, inWindow, autoMatch, overlap,
+		// Recording is often started a minute or two before the meeting's start time.
+		const earlyMatch = sameDay && time !== undefined && meetingStart !== undefined && meetingEnd !== undefined
+			&& time < meetingStart && time >= meetingStart - EARLY_START_GRACE_MINUTES;
+		return { path, date: date ?? '', time: time ?? -1, mtime, sameDay, inWindow: inWindow || earlyMatch, autoMatch, earlyMatch, overlap,
 			distance: sameDay && time !== undefined && meetingStart !== undefined ? Math.abs(time - meetingStart) : Infinity };
 	}));
 	return ranked.sort((a, b) => Number(b.inWindow) - Number(a.inWindow) || Number(b.sameDay) - Number(a.sameDay)
@@ -66,12 +74,18 @@ export async function suggestWhisperExports(directories: string[], meetingName: 
 }
 
 /**
- * Ranked suggestions plus the export that can be selected without asking: only when exactly one
- * export's filename timestamp falls on the meeting date inside [start, end). Zero or multiple such
- * exports (or missing start/end) leave `automatic` undefined so the user is prompted instead.
+ * Ranked suggestions (at most MAX_PICKER_EXPORTS) plus the export that can be selected without
+ * asking: only when exactly one export's filename timestamp falls on the meeting date inside
+ * [start, end). If none does, a single export stamped in the few minutes before the start (the
+ * recording was started early) is used instead. Anything else (or missing start/end) leaves
+ * `automatic` undefined so the user is prompted.
  */
 export async function findWhisperExports(directories: string[], meetingName: string, start?: string, end?: string) {
 	const ranked = await rankWhisperExports(directories, meetingName, start, end);
 	const matches = ranked.filter(entry => entry.autoMatch);
-	return { paths: ranked.map(entry => entry.path), automatic: matches.length === 1 ? matches[0].path : undefined };
+	const early = ranked.filter(entry => entry.earlyMatch);
+	const automatic = matches.length === 1 ? matches[0].path
+		: matches.length === 0 && early.length === 1 ? early[0].path
+			: undefined;
+	return { paths: ranked.slice(0, MAX_PICKER_EXPORTS).map(entry => entry.path), automatic };
 }

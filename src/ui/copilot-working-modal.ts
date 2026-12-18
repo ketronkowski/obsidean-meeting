@@ -14,15 +14,23 @@ export class CopilotWorkingModal extends Modal {
 	private dotInterval: NodeJS.Timeout | null = null;
 	private initialMessage: string;
 	private title: string;
+	private onCancel?: () => void;
 
+	/**
+	 * @param onCancel  When given, a Cancel button is shown; clicking it calls this
+	 *                  (e.g. to kill a hung Copilot CLI process) so a stuck call never
+	 *                  forces the user to quit Obsidian.
+	 */
 	constructor(
 		app: App,
 		initialMessage: string = 'Connecting to Copilot…',
 		title: string = '🤖 Copilot Working',
+		onCancel?: () => void,
 	) {
 		super(app);
 		this.initialMessage = initialMessage;
 		this.title = title;
+		this.onCancel = onCancel;
 		this.startTime = Date.now();
 	}
 
@@ -73,6 +81,16 @@ export class CopilotWorkingModal extends Modal {
 				this.timerEl.setText(`${mins}m ${secs}s elapsed`);
 			}
 		}, 1000);
+
+		if (this.onCancel) {
+			const cancel = this.onCancel;
+			const button = contentEl.createEl('button', { text: 'Cancel', cls: 'copilot-working-cancel' });
+			button.addEventListener('click', () => {
+				button.disabled = true;
+				button.setText('Cancelling…');
+				cancel();
+			});
+		}
 	}
 
 	/**

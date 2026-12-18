@@ -30,14 +30,37 @@ export function isValidPersonName(name: string): boolean {
 }
 
 /**
+ * Frontmatter aliases as a list of strings. YAML allows `aliases: Bob` (a single
+ * string), a list, or the singular `alias:` key; all of them are accepted, and
+ * non-string entries are dropped.
+ */
+export function aliasList(frontmatter: Record<string, unknown> | undefined | null): string[] {
+	const raw = frontmatter?.aliases ?? frontmatter?.alias;
+	const values = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+	return values
+		.filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')
+		.map(value => String(value).trim())
+		.filter(Boolean);
+}
+
+/**
  * Manages People profiles in the vault
  */
 export class PeopleManager {
 	private app: App;
-	private peopleFolder: string = 'People';
+	private settings?: { peopleFolder?: string };
 
-	constructor(app: App) {
+	/**
+	 * @param settings  The plugin settings (read live, so a changed People folder
+	 *                  applies without reloading). Defaults to `People`.
+	 */
+	constructor(app: App, settings?: { peopleFolder?: string }) {
 		this.app = app;
+		this.settings = settings;
+	}
+
+	private get peopleFolder(): string {
+		return (this.settings?.peopleFolder || 'People').replace(/^\/+|\/+$/g, '') || 'People';
 	}
 
 	/**
@@ -98,10 +121,10 @@ export class PeopleManager {
 		
 		for (const f of peopleFiles) {
 			const metadata = this.app.metadataCache.getFileCache(f);
-			const aliases = metadata?.frontmatter?.aliases || [];
+			const aliases = aliasList(metadata?.frontmatter);
 			
 			// Check if any alias matches the full name
-			if (aliases.some((alias: string) => 
+			if (aliases.some(alias => 
 				alias.toLowerCase() === fullName.toLowerCase() ||
 				alias.toLowerCase() === `${firstName} ${lastName}`.toLowerCase()
 			)) {
@@ -241,8 +264,7 @@ tags:
 		return peopleFiles.map(f => {
 			// Prefer alias "First Last" over filename "Last, First"
 			const meta = this.app.metadataCache.getFileCache(f);
-			const aliases: string[] = meta?.frontmatter?.aliases ?? [];
-			const firstAlias = aliases[0]?.trim();
+			const firstAlias = aliasList(meta?.frontmatter)[0];
 			const displayName = firstAlias || f.basename.replace(',', '').replace(/\s+/, ' ').trim();
 			return { displayName, wikiLink: `[[${f.basename}|${displayName}]]` };
 		}).filter(p =>

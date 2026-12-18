@@ -171,6 +171,7 @@ function makeApp(files: any[]): any {
 			getMarkdownFiles: jest.fn().mockReturnValue(files),
 			read: jest.fn().mockResolvedValue('Mock content'),
 			modify: jest.fn().mockResolvedValue(undefined),
+			process: jest.fn().mockImplementation(async (_f: any, fn: (c: string) => string) => fn('Mock content')),
 		},
 	} as any;
 }

@@ -27,15 +27,20 @@ export class GeneralMeetingHandler extends BaseMeetingHandler {
 			const alreadyHasTranscript = !!getSection(content, 'Transcript').trim()
 				|| this.voiceResolver.resolveWhisperForMeeting(file) !== null;
 			const selected = !alreadyHasTranscript && await this.selectWhisperExport(file);
+			const hasTranscript = alreadyHasTranscript || selected;
+			const current = selected ? await this.app.vault.read(file) : content;
+
+			// Screenshot vision and voice analysis are independent, so they run at the same
+			// time. The voice modal waits for the screenshot names; processAttendees reuses
+			// the same in-flight vision call instead of starting another one.
+			const screenshotAttendees = this.peekScreenshotAttendees(file, current);
+			const voice = hasTranscript && this.settings.voiceServiceEnabled
+				? this.voiceResolver.identifyWhisperSpeakers(file, screenshotAttendees)
+				: Promise.resolve([]);
 
 			this.statusBar.show('Extracting attendees...', 0);
-			await this.processAttendees(file, selected ? await this.app.vault.read(file) : content);
-			if (!alreadyHasTranscript && !selected) return 'transcript-not-found';
-
-			if (this.settings.voiceServiceEnabled) {
-				this.statusBar.show('Identifying speakers by voice...', 0);
-				await this.voiceResolver.identifyWhisperSpeakers(file);
-			}
+			await Promise.all([this.processAttendees(file, current), voice, screenshotAttendees]);
+			if (!hasTranscript) return 'transcript-not-found';
 
 			this.statusBar.show('Expanding transcript...', 0);
 			await this.expandTranscriptEmbed(file);
@@ -144,7 +149,7 @@ export class GeneralMeetingHandler extends BaseMeetingHandler {
 			return null;
 		}
 
-		return content.replace(attendeesRegex, `# Attendees${attendeesContent}\n`);
+		return content.replace(attendeesRegex, () => `# Attendees${attendeesContent}\n`);
 	}
 
 	protected shouldUseMacWhisperSource(): boolean {

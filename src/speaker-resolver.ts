@@ -301,7 +301,7 @@ export function rewriteTranscript(content: string, mappings: SpeakerMapping[]): 
 		const escapedId = escapeRegex(mapping.speakerId);
 		const pattern = new RegExp(`\\[${escapedId}\\]`, 'g');
 		const before = result;
-		result = result.replace(pattern, `[${mapping.attendeeName}]`);
+		result = result.replace(pattern, () => `[${mapping.attendeeName}]`);
 		const changed = result !== before;
 		console.log(`[rewriteTranscript] ${mapping.speakerId} → [${mapping.attendeeName}]: ${changed ? 'replaced' : 'no matches found'}`);
 	}

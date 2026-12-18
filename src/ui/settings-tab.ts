@@ -5,6 +5,7 @@ export interface MeetingProcessorSettings {
 	// AI Settings
 	model: string;
 	copilotCliPath: string;
+	copilotTimeoutMinutes: number;
 	documentSearchResultLimit: number;
 	backgroundScreenshotEnrichment: boolean;
 	
@@ -46,6 +47,7 @@ export interface MeetingProcessorSettings {
 export const DEFAULT_SETTINGS: MeetingProcessorSettings = {
 	model: 'fusion',
 	copilotCliPath: 'copilot', // Will be auto-detected or set by user
+	copilotTimeoutMinutes: 5,
 	documentSearchResultLimit: 10,
 	backgroundScreenshotEnrichment: false,
 	dailyNotesFolder: 'Daily Notes',
@@ -112,6 +114,18 @@ export class MeetingProcessorSettingTab extends PluginSettingTab {
 				.setValue(this.plugin.settings.copilotCliPath)
 				.onChange(async (value) => {
 					this.plugin.settings.copilotCliPath = value || 'copilot';
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Copilot timeout (minutes)')
+			.setDesc('Stop a Copilot CLI call that runs longer than this, so a hung call never leaves the working dialog stuck open (default: 5).')
+			.addSlider(slider => slider
+				.setLimits(1, 30, 1)
+				.setValue(this.plugin.settings.copilotTimeoutMinutes)
+				.setDynamicTooltip()
+				.onChange(async (value) => {
+					this.plugin.settings.copilotTimeoutMinutes = value;
 					await this.plugin.saveSettings();
 				}));
 

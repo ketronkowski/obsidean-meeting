@@ -1,6 +1,6 @@
 import { Plugin, Notice, TAbstractFile, TFile } from 'obsidian';
 import { MeetingProcessorSettings, DEFAULT_SETTINGS, MeetingProcessorSettingTab } from './src/ui/settings-tab';
-import { CopilotClientManager } from './src/copilot-client';
+import { CopilotCancelledError, CopilotClientManager } from './src/copilot-client';
 import { MeetingRouter } from './src/meeting-router';
 import { validateMeetingFile, validateEmailNote, validateDailyNote } from './src/validators';
 import { StatusBarManager } from './src/ui/status-bar';
@@ -39,7 +39,7 @@ export default class MeetingProcessorPlugin extends Plugin {
 		await this.skillLoader.loadAll();
 		
 		this.router = new MeetingRouter(this.app, this.settings, this.copilotClient, this.skillLoader, this.statusBar);
-		this.peopleManager = new PeopleManager(this.app);
+		this.peopleManager = new PeopleManager(this.app, this.settings);
 
 		// Add ribbon icon
 		this.addRibbonIcon('brain-circuit', 'Process Meeting', async () => {
@@ -204,6 +204,11 @@ export default class MeetingProcessorPlugin extends Plugin {
 				`As email chain: ${emailValidation.error}`
 			);
 		} catch (error) {
+			if (error instanceof CopilotCancelledError) {
+				new Notice('Processing cancelled. Steps finished before the cancel were kept.');
+				this.statusBar.show('Processing cancelled', 5000);
+				return;
+			}
 			console.error('Meeting processing error:', error);
 			new Notice(`Error processing meeting: ${error.message}`);
 			this.statusBar.show('Error processing meeting', 5000);

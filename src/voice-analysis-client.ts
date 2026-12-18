@@ -20,6 +20,10 @@ interface DaemonState {
 
 const HEALTH_POLL_INTERVAL_MS = 2000;
 const HEALTH_POLL_TIMEOUT_MS = 300_000; // 5 minutes — model loading can be slow on first run
+// Long recordings (an hour or more) can take several minutes to analyze. Waiting on the
+// daemon is far cheaper than the old behaviour of timing out after 2 minutes and then
+// re-running the whole analysis through the CLI from scratch while the daemon kept going.
+const ANALYZE_TIMEOUT_MS = 15 * 60_000;
 
 // Electron/GUI apps on macOS (including Obsidian) are launched by launchd/Finder with a
 // minimal inherited PATH — typically just /usr/bin:/bin:/usr/sbin:/sbin — which does NOT
@@ -91,17 +95,17 @@ export class VoiceAnalysisClient {
 	 * Ensure the daemon is reachable. Auto-starts it if not running and autoStart is enabled.
 	 * Returns true if connected, false if unavailable.
 	 */
-	async connect(): Promise<boolean> {
+	async connect(signal?: AbortSignal): Promise<boolean> {
 		if (await this.checkHealth()) return true;
 
 		if (!this.settings.autoStart) return false;
 
-		const started = await this.startDaemon();
+		const started = await this.startDaemon(signal);
 		return started;
 	}
 
 	/** Spawn the daemon as a detached background process and poll until healthy. */
-	async startDaemon(): Promise<boolean> {
+	async startDaemon(signal?: AbortSignal): Promise<boolean> {
 		const binary = this.expandPath(this.settings.binaryPath || 'whisper-speaker-id');
 		const port = this.port;
 
@@ -113,14 +117,29 @@ export class VoiceAnalysisClient {
 		if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
 
 		const logFd = fs.openSync(DAEMON_LOG, 'a');
-		const child = spawn(binary, ['serve', '--port', String(port)], {
-			detached: true,
-			stdio: ['ignore', logFd, logFd],
-			env: buildSpawnEnv(),
-		});
+		let child: ChildProcess;
+		try {
+			child = spawn(binary, ['serve', '--port', String(port)], {
+				detached: true,
+				stdio: ['ignore', logFd, logFd],
+				env: buildSpawnEnv(),
+			});
+		} finally {
+			// The child has its own copy of the descriptor.
+			fs.closeSync(logFd);
+		}
 
+		// If the binary is missing or the daemon dies while loading (bad path, missing
+		// Python dependency), stop waiting right away instead of polling for 5 minutes.
+		let failure: string | null = null;
 		child.on('error', (err) => {
+			failure = `failed to start: ${err.message}`;
 			console.error(`[VoiceAnalysisClient] Failed to spawn daemon: ${err.message}`);
+		});
+		child.on('exit', (code, signal) => {
+			// Exit code 0 could be a daemon that forks itself into the background; keep
+			// polling in that case. Anything else means it crashed while starting.
+			if (code !== 0) failure = `exited during startup (${code ?? signal}); see ${DAEMON_LOG}`;
 		});
 
 		child.unref();
@@ -130,35 +149,54 @@ export class VoiceAnalysisClient {
 			console.log(`[VoiceAnalysisClient] Daemon spawned with PID ${child.pid}`);
 		}
 
-		return this.pollHealth(HEALTH_POLL_TIMEOUT_MS);
+		const ok = await this.pollHealth(HEALTH_POLL_TIMEOUT_MS, () => signal?.aborted ? 'start cancelled' : failure);
+		if (ok) child.removeAllListeners('exit');
+		return ok;
 	}
 
-	private async pollHealth(timeoutMs: number): Promise<boolean> {
+	private async pollHealth(timeoutMs: number, failed: () => string | null = () => null): Promise<boolean> {
 		const start = Date.now();
 		while (Date.now() - start < timeoutMs) {
 			await sleep(HEALTH_POLL_INTERVAL_MS);
 			if (await this.checkHealth()) return true;
+			const reason = failed();
+			if (reason) {
+				// Another process may already be serving on the port (e.g. a daemon
+				// started by hand), in which case our copy exits with "address in use".
+				if (await this.checkHealth()) return true;
+				console.warn(`[VoiceAnalysisClient] Daemon ${reason}`);
+				return false;
+			}
 		}
 		console.warn(`[VoiceAnalysisClient] Timed out waiting for daemon after ${timeoutMs}ms`);
 		return false;
 	}
 
-	/** Analyze a .whisper file. Falls back to CLI subprocess if HTTP fails. */
-	async analyzeWhisperFile(whisperPath: string): Promise<VoiceAnalysisResponse | null> {
+	/**
+	 * Analyze a .whisper file. Falls back to the CLI only when the daemon can't be
+	 * reached; a daemon that is reachable but slow is waited on (it is still working,
+	 * and a CLI run would redo everything from scratch). `signal` cancels the wait.
+	 */
+	async analyzeWhisperFile(whisperPath: string, signal?: AbortSignal): Promise<VoiceAnalysisResponse | null> {
 		// Try HTTP daemon first
 		try {
 			console.log(`[VoiceAnalysisClient] POST /analyze for: ${whisperPath}`);
-			const data = await httpPost(this.port, '/analyze', { whisper_path: whisperPath }, 120_000);
+			const data = await httpPost(this.port, '/analyze', { whisper_path: whisperPath }, ANALYZE_TIMEOUT_MS, signal);
 			return transformAnalyzeResponse(data as Record<string, unknown>);
 		} catch (err) {
+			if (signal?.aborted) return null;
+			if (!isConnectionError(err)) {
+				console.warn(`[VoiceAnalysisClient] HTTP analyze failed: ${err}; not retrying via CLI because the daemon answered`);
+				return null;
+			}
 			console.warn(`[VoiceAnalysisClient] HTTP analyze failed: ${err}, trying CLI fallback`);
 		}
 
 		// CLI fallback
-		return this.analyzeViaCli(whisperPath);
+		return this.analyzeViaCli(whisperPath, signal);
 	}
 
-	private async analyzeViaCli(whisperPath: string): Promise<VoiceAnalysisResponse | null> {
+	private async analyzeViaCli(whisperPath: string, signal?: AbortSignal): Promise<VoiceAnalysisResponse | null> {
 		const binary = this.expandPath(this.settings.binaryPath);
 		console.log(`[VoiceAnalysisClient] CLI fallback: ${binary} analyze --input <path> --json`);
 		try {
@@ -166,7 +204,7 @@ export class VoiceAnalysisClient {
 				'analyze',
 				'--input', whisperPath,
 				'--json',
-			]);
+			], signal);
 			return transformAnalyzeResponse(JSON.parse(stdout));
 		} catch (err) {
 			console.error(`[VoiceAnalysisClient] CLI fallback failed: ${err}`);
@@ -334,9 +372,16 @@ function httpGet(port: number, path: string, timeoutMs: number): Promise<unknown
 	});
 }
 
+/** True when the daemon could not be reached at all (as opposed to answering slowly or with an error). */
+function isConnectionError(err: unknown): boolean {
+	const code = (err as NodeJS.ErrnoException)?.code;
+	return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH' || code === 'ENOTFOUND';
+}
+
 /** HTTP POST using Node's built-in http module (bypasses Electron CSP for localhost). */
-function httpPost(port: number, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+function httpPost(port: number, path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
 	return new Promise((resolve, reject) => {
+		if (signal?.aborted) { reject(new Error('Aborted')); return; }
 		const payload = JSON.stringify(body);
 		const req = http.request({
 			hostname: '127.0.0.1',
@@ -361,6 +406,7 @@ function httpPost(port: number, path: string, body: unknown, timeoutMs: number):
 		});
 		req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error('Request timed out')); });
 		req.on('error', reject);
+		signal?.addEventListener('abort', () => { req.destroy(); reject(new Error('Aborted')); }, { once: true });
 		req.write(payload);
 		req.end();
 	});
@@ -387,9 +433,9 @@ function httpDelete(port: number, path: string, timeoutMs: number): Promise<unkn
 	});
 }
 
-function runCommand(binary: string, args: string[]): Promise<string> {
+function runCommand(binary: string, args: string[], signal?: AbortSignal): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: buildSpawnEnv() });
+		const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: buildSpawnEnv(), signal });
 		let stdout = '';
 		let stderr = '';
 		child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });

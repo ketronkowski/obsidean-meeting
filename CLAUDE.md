@@ -52,7 +52,8 @@ obsidean-meeting/
     ├── email-parser.ts               # parseEmailParticipants() — From/To/Cc header extraction, HPE filter
     ├── section-utils.ts              # getSection/isSectionEmpty/replaceSection/upsertSection — shared heading-level-tolerant section utility
     ├── skill-loader.ts               # SkillLoader — reads skills/ dir (3 active skills only), parses sections
-    ├── people-manager.ts             # PeopleManager — create/find People profile notes; createProfileWithBody()
+    ├── people-manager.ts             # PeopleManager — create/find People profile notes (folder from settings.peopleFolder); aliasList()
+    ├── vault-files.ts                # embedTarget(), findVaultFile() (link resolution + mediaFolder), readWhisperMetadata[File]()
     ├── speaker-resolver.ts           # SpeakerResolver — map [Speaker N] → real names
     ├── output-cleaner.ts             # cleanCopilotOutput() — strip CLI trace artifacts
     ├── voice-analysis-types.ts       # VoiceSpeakerResult, VoiceAnalysisResponse, VoiceNameAssignment
@@ -101,7 +102,7 @@ obsidean-meeting/
     │   ├── document-search-modal.ts  # DocumentSearchModal — search UI
     │   ├── schedule-paste-modal.ts   # SchedulePasteModal — paste agenda text or pick/drag an Outlook CSV
     │   └── schedule-import-modal.ts  # ScheduleImportModal — preview/uncheck meetings before notes are created
-    └── __tests__/                    # Jest suites (*.test.ts, 32 files) — see Testing below
+    └── __tests__/                    # Jest suites (*.test.ts, 36 files) — see Testing below
         ├── fixtures/                 # daemon-responses.ts, email-chain-sic-issue.md
         └── helpers/                  # obsidian-mock.ts (jsdom polyfills), mock-daemon.ts (real http server)
 ```
@@ -116,9 +117,15 @@ API was removed entirely (it was dead code — `initialize()`/`createSession()` 
 no callers because the SDK had stdio/JSON-RPC startup reliability issues in
 Electron); the dependency is no longer bundled.
 
-Two CLI call patterns exist in `copilot-client.ts`:
+Two CLI call patterns exist in `copilot-client.ts`, both going through one `runCli()`:
 - `sendPrompt()` — general text generation
-- `analyzeImageWithCLI()` — vision analysis by embedding `[📷 /abs/path]` in the prompt
+- `analyzeImageWithCLI()` — vision analysis: the caller's prompt plus `[📷 /abs/path]`
+
+Every call has a timeout (`copilotTimeoutMinutes`, default 5; vision is capped at 3 min) and
+the working dialog has a **Cancel** button (`cancelAll()`), which rejects in-flight calls with
+`CopilotCancelledError`; `main.ts` reports that as "Processing cancelled". stdin is always
+ignored. Prompts over ~200 KB are written to a private temp file and attached as
+`[📄 path]` instead of being passed in argv (macOS ARG_MAX), then the file is deleted.
 
 ### 2. Skills as Editable Markdown
 AI behaviour is defined entirely in `skills/*.md` files. `SkillLoader` reads these at plugin startup and injects the relevant skill content into prompts. Skills can be edited without recompiling — changes take effect after reloading Obsidian. This makes the AI layer adjustable by Copilot CLI itself.
@@ -185,13 +192,15 @@ When a transcript section contains a `![[*.whisper]]` embed, the plugin performs
 
 **Architecture: HTTP daemon + CLI fallback**
 - `VoiceAnalysisClient` first attempts HTTP to `http://127.0.0.1:8765` (the `whisper-speaker-id` daemon)
-- If the daemon isn't running and `autoStart` is enabled, the plugin spawns it as a detached background process and polls `/health` until ready (up to 60 s)
-- If the daemon fails to start, falls back to `whisper-speaker-id analyze --json` CLI subprocess
+- If the daemon isn't running and `autoStart` is enabled, the plugin spawns it as a detached background process and polls `/health` until ready (up to 5 min, because the model can load slowly). Polling stops at once if the spawn fails (bad binary path) or the process exits non-zero while starting.
+- `/analyze` waits up to 15 min. Only a connection failure (daemon unreachable) falls back to `whisper-speaker-id analyze --json` CLI subprocess; a daemon that answered with an error or is slow is NOT re-run through the CLI (that redid the whole analysis while the daemon kept working).
+- The voice working dialog has a Cancel button (aborts the start/analyze wait; processing continues with text-based speaker matching).
+- `VoiceSpeakerResolver` passes the client getters over the live settings object, so voice settings changes apply without reloading Obsidian.
 - All HTTP calls use Node's built-in `http` module (not `fetch`) — this bypasses Electron's Content Security Policy for localhost requests
 
 **Processing order (CRITICAL — must not change):**
-1. `peekScreenshotAttendees` — extract attendee names from screenshots (read-only, no note write)
-2. `identifyWhisperSpeakers(file, screenshotAttendees)` — voice analysis + modal → writes names to `.whisper` file
+1. `peekScreenshotAttendees` — extract attendee names from screenshots (read-only, no note write). Started, not awaited: it runs in parallel with step 2's voice analysis.
+2. `identifyWhisperSpeakers(file, screenshotAttendees)` — voice analysis + modal → writes names to `.whisper` file. Takes the names as a promise and awaits it only just before opening the modal.
 3. `processAttendees` — reads updated `.whisper` speakers, merges with screenshots, writes Attendees section
 4. `expandTranscriptEmbed` — replaces `![[*.whisper]]` with inline text (embed path LOST after this)
 5. `resolveSpeakers` — text heuristics for any remaining `[Speaker N]` labels
@@ -269,6 +278,21 @@ chance to process, not standup vs. general), so both `GeneralMeetingHandler` and
 `SpeakerAttributionModal` right after the voice-ID modal was skipped/closed — fixed by moving the
 defaults up to the base class.)
 
+### 6a. Attendee screenshots
+Vision reads are cached per image path + mtime (in-flight promises are shared), so standup's
+peek and the later `processAttendees` cost one Copilot call per screenshot. Each screenshot is
+judged on its own: one that vision can't read (refusal text, `NO_NAMES_FOUND`, error) is skipped
+without discarding names from the others, keeps its embed in `# Attendees`, and its file stays.
+Screenshots whose names were read are moved to the trash with `fileManager.trashFile()`
+(recoverable), never `vault.delete()`. `isScreenshotVisionFailure()` matches whole refusal phrases,
+not substrings, so names like "Barnstable" aren't treated as failures.
+
+### 6b. Writing to notes after slow steps
+Any write that follows a Copilot call or a modal uses `vault.process()` and applies the change to
+the note as it is at write time (summary, email participants/summary, daily summary, standup JIRA
+checkboxes), so text typed meanwhile is kept and earlier pipeline steps aren't reverted. Regex
+replacements that insert note text use function replacers so `$&`/`$'` in transcripts stay literal.
+
 ### 7. Speaker Attribution Modal (text heuristics)
 When a transcript contains generic `[Speaker 1]` / `[Speaker 2]` labels (common with some Whisper outputs), `SpeakerResolver` attempts automatic mapping from attendee list + content heuristics. Any unresolved or low-confidence mappings are presented in a modal dialog for user review before the transcript is updated.
 
@@ -282,13 +306,14 @@ This modal is **only shown when voice identification is not available** or when 
 |-------|---------|-------------|
 | `model` | `fusion` | AI model, passed as `copilot --model <value>` |
 | `copilotCliPath` | `copilot` | Absolute or relative path to `copilot` binary |
+| `copilotTimeoutMinutes` | `5` | Kill a Copilot CLI call that runs longer than this |
 | `documentSearchResultLimit` | `10` | Max results returned by vault document search |
 | `backgroundScreenshotEnrichment` | `false` | Every 15 min, caption at most one new/changed embedded image via Copilot for search |
 | `meetingsFolder` | `Meetings` | Vault folder for meeting notes |
 | `dailyNotesFolder` | `Daily Notes` | Vault folder for daily-summary notes |
 | `notesFolder` | `Notes` | Vault folder for notes and email chain notes |
-| `peopleFolder` | `People` | Vault folder for People profiles |
-| `mediaFolder` | `Media` | Vault folder for images/attachments |
+| `peopleFolder` | `People` | Vault folder for People profiles (used by `PeopleManager`) |
+| `mediaFolder` | `Media` | Vault folder for images/attachments (searched for transcript files after Obsidian link resolution) |
 | `templatesFolder` | `Templates` | Vault folder for templates |
 | `autoCreateProfiles` | `true` | Auto-create People profiles for attendees |
 | `autoCleanTranscript` | `true` | Auto-clean transcripts (skipped if Copilot Summary exists) |
@@ -305,7 +330,7 @@ This modal is **only shown when voice identification is not available** or when 
 | `voiceServiceBinaryPath` | `whisper-speaker-id` | Full path to the binary — the pipx install `~/.local/bin/whisper-speaker-id`, or the source venv `~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
 | `voiceServicePort` | `8765` | HTTP port for the daemon |
 | `voiceServiceAutoStart` | `true` | Auto-spawn daemon if not running |
-| `macWhisperTranscriptsDir` | `~/Documents/Mac Whisper/Meeting Transcripts` | Source dir MacWhisper drops `.whisper` files into; used to auto-locate the matching `.whisper` for a meeting |
+| `macWhisperTranscriptsDir` | `~/Documents/Mac Whisper/Meeting Transcripts` | Source dir MacWhisper drops `.whisper` files into; used to auto-locate the matching `.whisper` for a meeting. Auto-select: exactly one export stamped in [start, end), else exactly one stamped up to 5 min before start; the picker lists at most 20 exports |
 
 ---
 
@@ -339,7 +364,7 @@ When "Process Meeting" is invoked on a non-meeting file, the plugin falls back t
 ### Email Chain Workflow
 1. Parse `From/To/Cc` headers from `# Email Chain` section using `parseEmailParticipants()`
 2. Filter to `@hpe.com` addresses only; exclude group mailboxes (no comma in display name)
-3. For each participant: look up existing People profile, or create one with Copilot-generated body (role/team inferred from email context)
+3. For each participant: look up existing People profile, or create one with Copilot-generated body (role/team inferred from email context). Up to 3 profiles are generated at a time, and the summary (step 5) runs in parallel with this.
 4. Update `# Participants` section with wiki-links (skipped if already populated)
 5. Generate email-specific summary via Copilot using `email-summary` skill: What was discussed / Key decisions / Action items / Open questions
 6. Update `# Summary` section (skipped if already populated)
@@ -349,6 +374,7 @@ When "Process Meeting" is invoked on a non-meeting file, the plugin falls back t
 ---
 
 ### General Meeting Workflow (`GeneralMeetingHandler`, inherits from `BaseMeetingHandler`)
+Steps 1–3 and step 4 run in parallel (vision and voice analysis are independent; the voice modal waits for the screenshot names).
 1. Extract attendees (vision from `![[SCR-*.png]]` images, or content scan)
 2. Create/link People profiles for each attendee
 3. Update `# Attendees` section with wiki-links
@@ -356,7 +382,7 @@ When "Process Meeting" is invoked on a non-meeting file, the plugin falls back t
 5. Expand `![[*.whisper]]` embed (or auto-found MacWhisper file matched by meeting name) to inline transcript
 6. Resolve speaker labels (`[Speaker N]` → real names via text heuristics, skipped if `<!-- whisper-source -->` sentinel present)
 7. Clean transcript (skip if `# Copilot Summary` already has content)
-8. Generate AI summary → insert into `# Summary` section
+8. Generate AI summary → insert into `# Summary` section. When both a Teams `# Copilot Summary` and a transcript exist, ONE Copilot call gets both (`buildUnifiedSummaryPrompt`). Re-running keeps an existing `# Summary` (> 20 chars); clear it to regenerate.
 
 ### Standup — Pre-Meeting Mode (transcript section empty / < 50 chars)
 1. Query JIRA: active sprint issues for the team's board
@@ -371,7 +397,7 @@ When "Process Meeting" is invoked on a non-meeting file, the plugin falls back t
 5. Resolve speaker labels (`[Speaker N]` → real names via text heuristics, skipped if `.whisper`-sourced)
 6. Clean transcript (skip if `# Copilot Summary` exists)
 7. Generate summary
-8. Extract JIRA keys mentioned in transcript/summary
+8. Extract JIRA keys mentioned in transcript/summary (from the note re-read after steps 1–7)
 9. Check boxes for mentioned keys in `# JIRA` section
 10. Append context notes to checked items
 
@@ -443,7 +469,7 @@ npm test && npm run build
 
 ## Testing
 
-### Jest unit tests (329 tests in 32 suites)
+### Jest unit tests (361 tests in 36 suites)
 
 ```bash
 cd ~/git/ketronkowski/obsidean-meeting
@@ -452,9 +478,10 @@ npx jest src/__tests__/document-search.test.ts   # one suite
 ```
 
 Suites by area (test counts as of this writing):
-- **Voice ID** — `voice-analysis-client` (16), `voice-analysis-client-spawn-env` (3), `voice-speaker-attribution-modal` (30), `voice-speaker-resolver` (5), `whisper-sample-quotes` (9), `whisper-source-sentinel` (5), `whisper-export-modal` (2), `standup-whisper-auto-locate` (21), `cleaner-whisper-file` (4), `expand-transcript-nonembed-sentinel` (1)
-- **Attendees/speakers** — `attendee-screenshot-merge` (5), `parse-screenshot-names` (5), `speaker-resolver` (4)
-- **Sections/summaries** — `section-utils` (3), `upsert-summary-section` (7), `daily-summary-handler` (21), `output-cleaner` (5)
+- **Voice ID** — `voice-analysis-client` (16), `voice-analysis-client-spawn-env` (3), `voice-speaker-attribution-modal` (30), `voice-speaker-resolver` (8), `whisper-sample-quotes` (9), `whisper-source-sentinel` (5), `whisper-export-modal` (2), `voice-daemon-startup` (3), `standup-whisper-auto-locate` (21), `cleaner-whisper-file` (4), `expand-transcript-nonembed-sentinel` (1)
+- **Attendees/speakers** — `attendee-screenshot-merge` (12), `parse-screenshot-names` (5), `speaker-resolver` (4), `people-manager` (8)
+- **Sections/summaries** — `section-utils` (3), `upsert-summary-section` (7), `daily-summary-handler` (21), `output-cleaner` (5), `stale-write-protection` (7)
+- **Copilot CLI** — `copilot-client-timeout` (4)
 - **Email** — `email-parser` (13), `email-handler` (8)
 - **JIRA** — `jira-shell-env-token` (10), `jira-cli-client` (10), `jira-manager-fallback` (5), `jira-formatter` (2)
 - **Document search** — `document-search` (26), `document-search-index` (4), `document-search-modal` (14), `copilot-search-model` (3)
@@ -493,10 +520,12 @@ For email chain notes:
 | Transcript not cleaned | `# Copilot Summary` already has content | Expected — by design, existing summary is preserved |
 | Vision extraction fails | Image path not found in vault | Verify `![[SCR-...]]` reference and media folder |
 | `[Speaker N]` in transcript | Whisper-generated transcript | Speaker attribution modal will appear for manual mapping |
-| Modal stays open indefinitely | Copilot CLI process hung | Force-quit Obsidian; check CLI auth with `copilot auth status` |
+| Working dialog open for a long time | Copilot CLI process slow or hung | Click **Cancel** in the dialog, or wait for the timeout (`copilotTimeoutMinutes`); check CLI auth with `copilot auth status` |
 | "Voice service unavailable" | Daemon not running or binary path wrong | Check Settings → Voice Service binary path; use full venv path `~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
 | Daemon won't start | `omegaconf` missing | Run: `cd ~/git/ketronkowski/whisper-speaker-id && .venv/bin/pip install omegaconf` |
-| Voice modal has no attendee names | Screenshot extraction hasn't run yet | Should not happen — `peekScreenshotAttendees` runs before voice analysis |
+| Voice modal has no attendee names | Screenshot extraction hasn't run yet | Should not happen — the modal awaits `peekScreenshotAttendees` before opening |
+| Summary not regenerated on re-run | `# Summary` already has content | By design, so hand edits aren't overwritten; clear the section and run again |
+| Screenshot still in `# Attendees` after processing | Vision couldn't read it | Its file and embed are kept on purpose; check the console, then run again |
 | Voice analysis very slow | Model loading on first call | Normal — pyannote embedding model takes 10–30 s to load; subsequent calls are fast |
 | Email note: "Cannot process this file" | File missing `# Email Chain` section or wrong folder | Note must be in `Notes/` folder, have `tags: note`, and contain `# Email Chain` |
 | Email: only some participants found | Group mailboxes excluded by design | Only HPE addresses with "Last, First" comma format are included; groups are excluded |
