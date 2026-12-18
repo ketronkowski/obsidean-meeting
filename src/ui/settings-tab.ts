@@ -353,9 +353,9 @@ export class MeetingProcessorSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Binary path')
-			.setDesc('Full path to the whisper-speaker-id executable. Use ~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id if installed from source.')
+			.setDesc('Full path to the whisper-speaker-id executable, e.g. ~/.local/bin/whisper-speaker-id (pipx install) or ~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id (source venv).')
 			.addText(text => text
-				.setPlaceholder('~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id')
+				.setPlaceholder('~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id')
 				.setValue(this.plugin.settings.voiceServiceBinaryPath)
 				.onChange(async (value) => {
 					this.plugin.settings.voiceServiceBinaryPath = value || 'whisper-speaker-id';
