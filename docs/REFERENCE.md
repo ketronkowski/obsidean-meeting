@@ -512,7 +512,7 @@ Plugin is deployed by **symlink** (`.obsidian/plugins/obsidean-meeting` → repo
 build + `Cmd+R` reload is all that's needed. esbuild bundles `jszip`, `mammoth`;
 externalises `obsidian`/`electron`/CodeMirror/Node builtins.
 
-Daemon: `cd ~/git/whisper-speaker-id && .venv/bin/pytest -q` (37 tests across
+Daemon: `cd ~/git/ketronkowski/whisper-speaker-id && .venv/bin/pytest -q` (37 tests across
 `test_analyze.py`, `test_server.py`, `test_cli_commands.py`, `test_whisper_file.py`).
 
 ---

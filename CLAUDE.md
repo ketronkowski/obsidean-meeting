@@ -302,7 +302,7 @@ This modal is **only shown when voice identification is not available** or when 
 | `standupKeywords` | `Green Standup, Green Team Daily Meeting` | Comma-separated keywords for standup detection |
 | `filenamePattern` | `YYYY-MM-DD - *.md` | Expected filename format (informational) |
 | `voiceServiceEnabled` | `true` | Enable voice-based speaker identification |
-| `voiceServiceBinaryPath` | `whisper-speaker-id` | Full path to the binary — use `~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
+| `voiceServiceBinaryPath` | `whisper-speaker-id` | Full path to the binary — the pipx install `~/.local/bin/whisper-speaker-id`, or the source venv `~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
 | `voiceServicePort` | `8765` | HTTP port for the daemon |
 | `voiceServiceAutoStart` | `true` | Auto-spawn daemon if not running |
 | `macWhisperTranscriptsDir` | `~/Documents/Mac Whisper/Meeting Transcripts` | Source dir MacWhisper drops `.whisper` files into; used to auto-locate the matching `.whisper` for a meeting |
@@ -494,8 +494,8 @@ For email chain notes:
 | Vision extraction fails | Image path not found in vault | Verify `![[SCR-...]]` reference and media folder |
 | `[Speaker N]` in transcript | Whisper-generated transcript | Speaker attribution modal will appear for manual mapping |
 | Modal stays open indefinitely | Copilot CLI process hung | Force-quit Obsidian; check CLI auth with `copilot auth status` |
-| "Voice service unavailable" | Daemon not running or binary path wrong | Check Settings → Voice Service binary path; use full venv path `~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
-| Daemon won't start | `omegaconf` missing | Run: `cd ~/git/whisper-speaker-id && .venv/bin/pip install omegaconf` |
+| "Voice service unavailable" | Daemon not running or binary path wrong | Check Settings → Voice Service binary path; use full venv path `~/git/ketronkowski/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
+| Daemon won't start | `omegaconf` missing | Run: `cd ~/git/ketronkowski/whisper-speaker-id && .venv/bin/pip install omegaconf` |
 | Voice modal has no attendee names | Screenshot extraction hasn't run yet | Should not happen — `peekScreenshotAttendees` runs before voice analysis |
 | Voice analysis very slow | Model loading on first call | Normal — pyannote embedding model takes 10–30 s to load; subsequent calls are fast |
 | Email note: "Cannot process this file" | File missing `# Email Chain` section or wrong folder | Note must be in `Notes/` folder, have `tags: note`, and contain `# Email Chain` |
