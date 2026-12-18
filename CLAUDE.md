@@ -17,7 +17,7 @@ An **Obsidian plugin** (`id: obsidean-meeting`) that automates meeting note and 
 - **AI**: GitHub Copilot CLI (`copilot -p <prompt>`) spawned as child processes
 - **JIRA**: Atlassian REST API (agile board endpoints) with Basic Auth
 
-The plugin is deployed to Obsidian via a **symlink** from the vault's `.obsidian/plugins/obsidean-meeting` → `~/git/obsidean-meeting` (the HPE vault at `~/Documents/Obsidian/HPE`). See *Development Deployment* below.
+The plugin is deployed to Obsidian via a **symlink** from the vault's `.obsidian/plugins/obsidean-meeting` → `~/git/ketronkowski/obsidean-meeting` (the HPE vault at `~/Documents/Obsidian/HPE`). See *Development Deployment* below.
 
 ---
 
@@ -411,21 +411,21 @@ After a build, reload Obsidian with `Cmd+R` (or "Reload app without saving" from
 
 The plugin is deployed via symlink from the HPE vault into the local clone:
 ```bash
-ln -s ~/git/obsidean-meeting ~/Documents/Obsidian/HPE/.obsidian/plugins/obsidean-meeting
+ln -s ~/git/ketronkowski/obsidean-meeting ~/Documents/Obsidian/HPE/.obsidian/plugins/obsidean-meeting
 ```
 
-This means the running plugin IS the repository. No copy step needed. The symlink was created on 2025-02-05.
+This means the running plugin IS the repository. No copy step needed. The symlink was created on 2025-02-05 and must be re-pointed at the new path after the 2026-12-18 move of repos under `~/git/ketronkowski/` (`ln -sfn ~/git/ketronkowski/obsidean-meeting ~/Documents/Obsidian/HPE/.obsidian/plugins/obsidean-meeting`).
 `obsidean-meeting` is enabled in the vault's `.obsidian/community-plugins.json`.
 
 Consequences of the symlink:
-- Obsidian writes the plugin's settings to `~/git/obsidean-meeting/data.json`. It is gitignored and may
+- Obsidian writes the plugin's settings to `~/git/ketronkowski/obsidean-meeting/data.json`. It is gitignored and may
   contain `jiraApiToken` — never commit it or paste it anywhere.
 - Whatever `main.js` is in the clone is what Obsidian runs, so a stale or half-built `main.js` (e.g. from
   `npm run dev` watch mode on a feature branch) is what you'll see after `Cmd+R`.
 
 ### Deploy loop
 ```bash
-cd ~/git/obsidean-meeting
+cd ~/git/ketronkowski/obsidean-meeting
 git pull                 # or check out the branch/PR you want to try
 npm ci                   # only when package-lock.json changed
 npm test && npm run build
@@ -446,7 +446,7 @@ npm test && npm run build
 ### Jest unit tests (329 tests in 32 suites)
 
 ```bash
-cd ~/git/obsidean-meeting
+cd ~/git/ketronkowski/obsidean-meeting
 npm test                       # all suites
 npx jest src/__tests__/document-search.test.ts   # one suite
 ```
