@@ -1,17 +1,23 @@
 # Meeting Processor Plugin — Developer Context for Claude
 
-This file is automatically read by Claude Code (and Claude CLI tools) to provide project context.
+This file is automatically read by Claude Code to provide project context. It is the single source of
+developer guidance for this repo (`.github/copilot-instructions.md` now just points here). Keep it in sync
+when you add features, settings, or tests.
+
+> **Dev tool vs. runtime AI:** development on this repo is done with Claude Code. The *plugin itself*
+> still uses the GitHub Copilot CLI at runtime for summaries, vision, and search — that is a product
+> feature, not a dev-tooling choice, and is unaffected by which assistant edits the code.
 
 ## What This Project Is
 
-An **Obsidian plugin** (`id: obsidean-meeting`) that automates meeting note and email chain note processing using the **GitHub Copilot CLI** as its AI backend. It processes standup meetings, general meetings, and email chain notes with a single ribbon click or command palette action.
+An **Obsidian plugin** (`id: obsidean-meeting`) that automates meeting note and email chain note processing using the **GitHub Copilot CLI** as its AI backend. It processes standup meetings, general meetings, daily notes, and email chain notes with a single ribbon click or command palette action. It also provides AI-assisted **vault document search** and **Import Today's Schedule** (creates meeting notes from a pasted calendar agenda or an Outlook/Exchange CSV).
 
 - **Language**: TypeScript, compiled to CommonJS via esbuild
 - **Runtime**: Obsidian desktop/mobile app (Electron-based)
 - **AI**: GitHub Copilot CLI (`copilot -p <prompt>`) spawned as child processes
 - **JIRA**: Atlassian REST API (agile board endpoints) with Basic Auth
 
-The plugin is deployed to Obsidian via a **symlink** from the vault's `.obsidian/plugins/obsidean-meeting` → `~/git/obsidean-meeting`.
+The plugin is deployed to Obsidian via a **symlink** from the vault's `.obsidian/plugins/obsidean-meeting` → `~/git/obsidean-meeting` (the HPE vault at `~/Documents/Obsidian/HPE`). See *Development Deployment* below.
 
 ---
 
@@ -26,6 +32,7 @@ obsidean-meeting/
 ├── tsconfig.json                     # Strict TS; ESNext module, DOM+ES2020 libs
 ├── styles.css                        # CSS for modals (CopilotWorkingModal, SpeakerAttributionModal, VoiceSpeakerAttributionModal)
 ├── versions.json                     # Obsidian version compatibility map
+├── version-bump.mjs                  # `npm version` hook: syncs manifest.json/versions.json to package.json
 ├── docs/                             # Extended architecture and implementation docs
 │   ├── REFERENCE.md                  # Single-source architecture/workflow/format reference (start here)
 │   ├── ARCHITECTURE.md
@@ -37,6 +44,9 @@ obsidean-meeting/
 │   └── daily-summary.md              # Daily note summary prompt
 └── src/
     ├── copilot-client.ts             # CopilotClientManager — all AI/CLI calls live here
+    ├── document-search.ts            # DocumentSearch — Copilot-ranked vault search (indexed or deep scope, optional screenshots)
+    ├── document-search-index.ts      # DocumentSearchIndex — local term/passage index, cached outside the vault, refreshed every 15 min
+    ├── document-search-images.ts     # DocumentSearchImages — embedded-image discovery + cached screenshot captions
     ├── meeting-router.ts             # MeetingRouter — dispatches to meeting or email handler
     ├── validators.ts                 # validateMeetingFile(), validateEmailNote(), detectMeetingType(), detectTeam()
     ├── email-parser.ts               # parseEmailParticipants() — From/To/Cc header extraction, HPE filter
@@ -48,6 +58,11 @@ obsidean-meeting/
     ├── voice-analysis-types.ts       # VoiceSpeakerResult, VoiceAnalysisResponse, VoiceNameAssignment
     ├── voice-analysis-client.ts      # VoiceAnalysisClient — HTTP daemon + CLI subprocess fallback
     ├── voice-speaker-resolver.ts     # VoiceSpeakerResolver — shared logic for both handlers
+    ├── schedule-import/
+    │   ├── parser.ts                 # parseSchedule() — pasted calendar agenda text → ParsedSchedule
+    │   ├── parser-csv.ts             # Outlook/Exchange CSV export → same ParsedSchedule shape
+    │   ├── filename.ts               # Sanitize meeting titles into safe note filenames
+    │   └── creator.ts                # Build Meetings/{date} - {title}.md paths and create notes
     ├── handlers/
     │   ├── base-meeting-handler.ts   # BaseMeetingHandler — shared attendee/transcript/speaker/summary pipeline (~85% of general+standup logic)
     │   ├── general.ts                # GeneralMeetingHandler — thin subclass of BaseMeetingHandler (103 lines)
@@ -72,27 +87,23 @@ obsidean-meeting/
     │   ├── cleaner-google-recorder.ts# GoogleRecorderCleaner
     │   ├── cleaner-macwhisper.ts     # MacWhisperJsonCleaner
     │   ├── cleaner-whisper-file.ts   # WhisperFileMetaCleaner
-    │   └── cleaner-simple.ts         # SimpleTranscriptCleaner (always-true fallback)
+    │   ├── cleaner-simple.ts         # SimpleTranscriptCleaner (always-true fallback)
+    │   ├── whisper-exports.ts        # Locate/rank MacWhisper exports for a meeting (auto-select when exactly one falls in start–end)
+    │   ├── whisper-sample-quotes.ts  # Per-speaker sample quote (longest segment) for the voice modal
+    │   └── whisper-speaker-stats.ts  # Per-speaker speaking time; flags likely diarization noise
     ├── ui/
     │   ├── settings-tab.ts           # MeetingProcessorSettings interface + SettingTab
     │   ├── status-bar.ts             # StatusBarManager
     │   ├── copilot-working-modal.ts  # CopilotWorkingModal — spinner + elapsed timer
     │   ├── speaker-attribution-modal.ts      # SpeakerAttributionModal — text-heuristic speaker assign
-    │   └── voice-speaker-attribution-modal.ts # VoiceSpeakerAttributionModal — voice-based speaker assign
-    └── __tests__/
-        ├── fixtures/
-        │   ├── daemon-responses.ts   # ALL_AUTO_RESPONSE, MIXED_RESPONSE, ALL_SKIP_RESPONSE fixtures
-        │   └── email-chain-sic-issue.md  # Real email chain note used as email-parser test fixture
-        ├── helpers/
-        │   ├── obsidian-mock.ts      # HTMLElement polyfills for jsdom
-        │   └── mock-daemon.ts        # Node http.createServer test helper
-        ├── voice-analysis-client.test.ts           # 15 tests for VoiceAnalysisClient (incl. forgetSpeaker HTTP/CLI fallback)
-        ├── voice-speaker-attribution-modal.test.ts # 25 tests for VoiceSpeakerAttributionModal (incl. audio playback, correctable Auto rows, Skip/Clear-voice-cache checkboxes)
-        ├── whisper-source-sentinel.test.ts          # 8 tests: <!-- whisper-source --> sentinel add/check/strip, shared by general + standup handlers
-        ├── upsert-summary-section.test.ts           # 7 tests for upsertSummarySection
-        ├── email-parser.test.ts                     # 13 tests for email-parser (uses real fixture)
-        ├── email-handler.test.ts                    # 8 tests for EmailChainHandler section utilities + preserve-existing
-        └── daily-summary-handler.test.ts             # 21 tests for DailySummaryHandler (section utils, file discovery, summary extraction)
+    │   ├── voice-speaker-attribution-modal.ts # VoiceSpeakerAttributionModal — voice-based speaker assign
+    │   ├── whisper-export-modal.ts   # WhisperExportModal — pick a MacWhisper export when auto-select is ambiguous
+    │   ├── document-search-modal.ts  # DocumentSearchModal — search UI
+    │   ├── schedule-paste-modal.ts   # SchedulePasteModal — paste agenda text or pick/drag an Outlook CSV
+    │   └── schedule-import-modal.ts  # ScheduleImportModal — preview/uncheck meetings before notes are created
+    └── __tests__/                    # Jest suites (*.test.ts, 32 files) — see Testing below
+        ├── fixtures/                 # daemon-responses.ts, email-chain-sic-issue.md
+        └── helpers/                  # obsidian-mock.ts (jsdom polyfills), mock-daemon.ts (real http server)
 ```
 
 ---
@@ -269,8 +280,10 @@ This modal is **only shown when voice identification is not available** or when 
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `model` | `auto` | AI model, passed as `copilot --model <value>` |
+| `model` | `fusion` | AI model, passed as `copilot --model <value>` |
 | `copilotCliPath` | `copilot` | Absolute or relative path to `copilot` binary |
+| `documentSearchResultLimit` | `10` | Max results returned by vault document search |
+| `backgroundScreenshotEnrichment` | `false` | Every 15 min, caption at most one new/changed embedded image via Copilot for search |
 | `meetingsFolder` | `Meetings` | Vault folder for meeting notes |
 | `dailyNotesFolder` | `Daily Notes` | Vault folder for daily-summary notes |
 | `notesFolder` | `Notes` | Vault folder for notes and email chain notes |
@@ -286,7 +299,7 @@ This modal is **only shown when voice identification is not available** or when 
 | `jiraBaseUrl` | `https://hpe.atlassian.net` | JIRA instance URL |
 | `greenBoardId` | `214` | JIRA board ID for Green Team |
 | `jiraProjectKey` | `GLCP` | Project key used for test queries |
-| `standupKeywords` | `Green Standup` | Comma-separated keywords for standup detection |
+| `standupKeywords` | `Green Standup, Green Team Daily Meeting` | Comma-separated keywords for standup detection |
 | `filenamePattern` | `YYYY-MM-DD - *.md` | Expected filename format (informational) |
 | `voiceServiceEnabled` | `true` | Enable voice-based speaker identification |
 | `voiceServiceBinaryPath` | `whisper-speaker-id` | Full path to the binary — use `~/git/whisper-speaker-id/.venv/bin/whisper-speaker-id` |
@@ -362,6 +375,18 @@ When "Process Meeting" is invoked on a non-meeting file, the plugin falls back t
 9. Check boxes for mentioned keys in `# JIRA` section
 10. Append context notes to checked items
 
+### Vault Document Search (`DocumentSearch`, ribbon 🔍 / "Search vault documents")
+1. `DocumentSearchIndex` keeps a local term/passage index of vault notes (refreshed on layout ready, every 15 min, and on vault create/modify/rename/delete); "Rebuild document search index" forces a full rebuild and can be cancelled
+2. A query picks candidate passages from the index (`indexed` scope) or scans notes in chunks (`deep` scope)
+3. Candidates are sent to the Copilot CLI, which returns ranked JSON matches shown in `DocumentSearchModal`
+4. Optionally includes embedded screenshots, using captions cached by `DocumentSearchImages` (background captioning is opt-in via `backgroundScreenshotEnrichment`)
+
+### Import Today's Schedule (command palette)
+1. `SchedulePasteModal`: paste calendar agenda text, or pick/drag an Outlook/Exchange CSV export
+2. `parseSchedule()` / the CSV parser produce a `ParsedSchedule`; unparseable lines (all-day events, headings) are reported, never turned into notes
+3. `ScheduleImportModal` previews meetings; the user can uncheck any, and collisions with existing notes are skipped
+4. Notes are created as `Meetings/{date} - {title}.md` (titles sanitized, e.g. `/` replaced), with simple clock-time `start`/`end` frontmatter used later to auto-locate the MacWhisper export
+
 ---
 
 ## Build System
@@ -384,36 +409,58 @@ After a build, reload Obsidian with `Cmd+R` (or "Reload app without saving" from
 
 ## Development Deployment
 
-The plugin is deployed via symlink:
+The plugin is deployed via symlink from the HPE vault into the local clone:
 ```bash
-ln -s ~/git/obsidean-meeting ~/path/to/vault/.obsidian/plugins/obsidean-meeting
+ln -s ~/git/obsidean-meeting ~/Documents/Obsidian/HPE/.obsidian/plugins/obsidean-meeting
 ```
 
 This means the running plugin IS the repository. No copy step needed. The symlink was created on 2025-02-05.
+`obsidean-meeting` is enabled in the vault's `.obsidian/community-plugins.json`.
+
+Consequences of the symlink:
+- Obsidian writes the plugin's settings to `~/git/obsidean-meeting/data.json`. It is gitignored and may
+  contain `jiraApiToken` — never commit it or paste it anywhere.
+- Whatever `main.js` is in the clone is what Obsidian runs, so a stale or half-built `main.js` (e.g. from
+  `npm run dev` watch mode on a feature branch) is what you'll see after `Cmd+R`.
+
+### Deploy loop
+```bash
+cd ~/git/obsidean-meeting
+git pull                 # or check out the branch/PR you want to try
+npm ci                   # only when package-lock.json changed
+npm test && npm run build
+# then Cmd+R in Obsidian
+```
+
+### Working with Claude Code
+- Cloud/remote Claude sessions work on a clone of the GitHub repo, not the Mac's clone. They develop on
+  `claude/*` branches and open a PR; pull that branch locally and run the deploy loop to try it.
+- Before pushing, always run `npx tsc -noEmit -skipLibCheck` and `npm test` (both must pass).
+- When a change adds or renames a file, setting, command, or test suite, update the matching section of
+  this file in the same change.
 
 ---
 
 ## Testing
 
-### Jest unit tests (179 tests)
+### Jest unit tests (329 tests in 32 suites)
 
 ```bash
 cd ~/git/obsidean-meeting
-npm test
+npm test                       # all suites
+npx jest src/__tests__/document-search.test.ts   # one suite
 ```
 
-Tests cover:
-- `VoiceAnalysisClient` — HTTP daemon calls, CLI fallback, spawn error handling, `forgetSpeaker` HTTP/CLI fallback (15 tests)
-- `VoiceSpeakerAttributionModal` — auto-bypass, apply/close, dropdown optgroups, datalist ordering, attendee badge, audio playback, correctable Auto rows, Skip/Clear-voice-cache checkboxes with batched wipe-on-Apply/Skip-All (25 tests)
-- `whisper-source-sentinel` — `<!-- whisper-source -->` add/check/strip shared by `BaseMeetingHandler`, exercised via both general and standup handlers, incl. `cleanTranscript` skip-re-clean-and-strip regression (10 tests)
-- `upsertSummarySection` — last section, middle section, insert-before-Notes, append, no-duplicate (7 tests)
-- `email-parser` — HPE filtering, deduplication, group exclusion, name format, real fixture (13 tests)
-- `EmailChainHandler` — section utilities (extract/isEmpty/replace), preserve-existing logic (8 tests)
-- `DailySummaryHandler` — section utilities, linked-file discovery, summary extraction fallback chain (21 tests)
-- `jira-shell-env-token` — token resolution priority (settings → `process.env` → shell capture), caching, timeout guard (9 tests)
-- `jira-cli-client` — `jira issue list --raw` JSON parsing, ENOENT/non-zero-exit/timeout/bad-JSON error paths (9 tests)
-- `jira-manager-fallback` — CLI-first ordering, fallback to REST on CLI failure, final error string preserved (5 tests)
-- `jira-formatter` — legend line present with all icon/emoji meanings, placed above assignee groups, doesn't collide with checkbox-extractor regex (2 tests)
+Suites by area (test counts as of this writing):
+- **Voice ID** — `voice-analysis-client` (16), `voice-analysis-client-spawn-env` (3), `voice-speaker-attribution-modal` (30), `voice-speaker-resolver` (5), `whisper-sample-quotes` (9), `whisper-source-sentinel` (5), `whisper-export-modal` (2), `standup-whisper-auto-locate` (21), `cleaner-whisper-file` (4), `expand-transcript-nonembed-sentinel` (1)
+- **Attendees/speakers** — `attendee-screenshot-merge` (5), `parse-screenshot-names` (5), `speaker-resolver` (4)
+- **Sections/summaries** — `section-utils` (3), `upsert-summary-section` (7), `daily-summary-handler` (21), `output-cleaner` (5)
+- **Email** — `email-parser` (13), `email-handler` (8)
+- **JIRA** — `jira-shell-env-token` (10), `jira-cli-client` (10), `jira-manager-fallback` (5), `jira-formatter` (2)
+- **Document search** — `document-search` (26), `document-search-index` (4), `document-search-modal` (14), `copilot-search-model` (3)
+- **Schedule import** — `schedule-import-parser` (21), `schedule-import-csv-parser` (27), `schedule-import-filename` (7), `schedule-import-creator` (9), `schedule-import-modal` (5)
+
+Known noise: Jest prints "A worker process has failed to exit gracefully" at the end of a full run; all suites still pass.
 
 **Jest environment notes:**
 - Modal tests require `@jest-environment jsdom` docblock
